@@ -309,7 +309,8 @@ post "/api/register" do
   password = data["password"].to_s
   halt 400, { error: "Username/password required" }.to_json if username.empty? || password.empty?
 
-  existing = fb_get("users/#{find_user_key(username)}")
+  ukey = find_user_key(username)
+  existing = (ukey && !ukey.to_s.empty?) ? fb_get("users/#{ukey}") : nil
   halt 409, { error: "Username taken" }.to_json if existing
 
   pass_hash = Digest::SHA256.hexdigest("changed_mp_salt_#{password}")
