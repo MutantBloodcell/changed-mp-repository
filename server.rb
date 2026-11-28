@@ -407,6 +407,16 @@ post "/api/sync" do
   username = sanitize_username(data["user"])
   halt 400, { error: "Missing fields" }.to_json if lobby_id.empty? || username.empty?
 
+  has_cmp = data.key?("cmp_sid") || request.env["HTTP_X_CMPNET"].to_s == "1"
+  halt 403, { error: "Offline" }.to_json unless has_cmp
+  cmp_sid = (data["cmp_sid"] || 0).to_i
+  if cmp_sid > 0 && $cmp_sessions[cmp_sid]
+    $cmp_sessions[cmp_sid][:ts] = Time.now.to_i
+  elsif verify_token(username, data["token"].to_s)
+    new_sid = (($cmp_seq += 1) % 65000) + 1
+    $cmp_sessions[new_sid] = { user: username, role: get_user_role(username), ts: Time.now.to_i }
+  end
+
   if $kicked_users.delete(username.upcase)
     $lobbies.each_value { |l| l["players"].delete(username.upcase) }
     halt 403, { error: "kicked" }.to_json
