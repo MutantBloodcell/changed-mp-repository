@@ -695,6 +695,12 @@ post "/api/admin/unban" do
 end
 
 get "/api/profile" do
+  u_param = params["username"].to_s.strip
+  if u_param.casecmp?("System")
+    users = fb_get("users") || {}
+    rec = users.values.find { |v| v.is_a?(Hash) && v["username"].to_s.casecmp?("System") }
+    return { ok: true, username: "System", role: "system", bio: (rec && rec["bio"]).to_s, friends: (rec && rec["friends"]) || [], online: true }.to_json if rec
+  end
   content_type :json
   target = find_user_key(params["username"]).to_s
   halt 400, { error: "Missing username" }.to_json if target.empty?
