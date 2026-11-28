@@ -245,6 +245,57 @@ post "/v1/cmp/frame" do
   { ok: true, frame: Base64.strict_encode64(reply_frame) }.to_json
 end
 
+require_relative "cmpnet"
+$cmp_sessions ||= {}
+$cmp_seq ||= 0
+
+post "/v1/cmp/frame" do
+  content_type :json
+  raw_body = request.body.read.to_s
+  frame = begin
+    parsed = JSON.parse(raw_body)
+    Base64.decode64(parsed["frame"].to_s)
+  rescue
+    raw_body.b
+  end
+
+  pkt = CMPNet.decode(frame)
+  halt 400, { error: "Invalid CMP1 frame" }.to_json unless pkt
+  msg = JSON.parse(pkt[:body]) rescue {}
+  seq = pkt[:seq]
+  sid = pkt[:session_id]
+
+  reply_frame = case pkt[:opcode]
+  when CMPNet::OP_HELLO
+    uname = msg["user"].to_s.strip.upcase
+    halt 403, { error: "Invalid token" }.to_json unless verify_token(uname, msg["token"].to_s)
+    new_sid = (($cmp_seq += 1) % 65000) + 1
+    $cmp_sessions[new_sid] = { user: uname, role: get_user_role(uname), ts: Time.now.to_i }
+    CMPNet.encode(CMPNet::OP_WELCOME, { ok: true, sid: new_sid, role: get_user_role(uname) }, seq: 1, ack: seq, sid: new_sid, reliable: true)
+  when CMPNet::OP_PING
+    CMPNet.encode(CMPNet::OP_PONG, pkt[:body], seq: seq, ack: seq, sid: sid)
+  when CMPNet::OP_MOVE
+    sess = $cmp_sessions[sid]
+    lobby = (msg["lobby"] || "global-main-1").to_s
+    if sess && $lobbies[lobby] && $lobbies[lobby]["players"][sess[:user]]
+      p = $lobbies[lobby]["players"][sess[:user]]
+      p["x"] = msg["x"] if msg["x"]
+      p["y"] = msg["y"] if msg["y"]
+      p["dir"] = msg["dir"] if msg["dir"]
+      p["map"] = msg["map"] if msg["map"]
+      p["ts"] = Time.now.to_f
+    end
+    CMPNet.encode(CMPNet::OP_WORLD_STATE, { players: ($lobbies.dig(lobby, "players") || {}) }, seq: seq, ack: seq, sid: sid)
+  when CMPNet::OP_BYE
+    $cmp_sessions.delete(sid)
+    CMPNet.encode(CMPNet::OP_BYE, { ok: true }, seq: seq, ack: seq, sid: sid)
+  else
+    CMPNet.encode(pkt[:opcode], { ok: true }, seq: seq, ack: seq, sid: sid)
+  end
+
+  { ok: true, frame: Base64.strict_encode64(reply_frame) }.to_json
+end
+
 get "/" do
   content_type :text
   prune_inactive_players
