@@ -225,6 +225,7 @@ post "/v1/cmp/frame" do
     cmp_encode(0x04, body, seq: seq, ack: seq, sid: sid)
   when 0x10 # OP_MOVE
     sess = $cmp_sessions[sid]
+      sess[:ts] = Time.now.to_i if sess
     lobby = (msg["lobby"] || "global-main-1").to_s
     if sess && $lobbies[lobby] && $lobbies[lobby]["players"][sess[:user]]
       p = $lobbies[lobby]["players"][sess[:user]]
