@@ -174,6 +174,77 @@ end
 
 use ChangedMPV1Router
 
+# ============================================================================
+# CMPNet CUSTOM BINARY PROTOCOL ENDPOINT (/v1/cmp/frame)
+# Supports Render, Alwaysdata, VPS, and HTTP/HTTPS frame tunneling
+# ============================================================================
+require "base64"
+require "zlib"
+
+CMP_MAGIC = "CMP1".b
+$cmp_sessions ||= {}
+$cmp_seq ||= 0
+
+def cmp_encode(opcode, payload = "", seq: 0, ack: 0, sid: 0, reliable: false)
+  raw = payload.to_s.b
+  flags = 0x02 # ACK
+  if raw.bytesize > 96
+    raw = Zlib::Deflate.deflate(raw, Zlib::BEST_SPEED)
+    flags |= 0x04 # COMPRESSED
+  end
+  flags |= 0x01 if reliable
+  CMP_MAGIC + [opcode, flags, seq & 0xFFFF, ack & 0xFFFF, sid & 0xFFFF, raw.bytesize].pack("CCnnnn") + raw
+end
+
+post "/v1/cmp/frame" do
+  content_type :json
+  raw_body = request.body.read.to_s
+  frame = begin
+    parsed = JSON.parse(raw_body)
+    Base64.decode64(parsed["frame"].to_s)
+  rescue
+    raw_body.b
+  end
+
+  halt 400, { error: "Invalid CMP1 header" }.to_json if frame.bytesize < 14 || frame.byteslice(0, 4) != CMP_MAGIC
+  opcode, flags, seq, _ack, sid, plen = frame.byteslice(4, 10).unpack("CCnnnn")
+  halt 400, { error: "Truncated CMP1 payload" }.to_json if frame.bytesize < 14 + plen
+
+  body = frame.byteslice(14, plen)
+  body = Zlib::Inflate.inflate(body) if (flags & 0x04) != 0
+  msg = JSON.parse(body) rescue {}
+
+  reply_frame = case opcode
+  when 0x01 # OP_HELLO
+    uname = msg["user"].to_s.strip.upcase
+    halt 403, { error: "Invalid token" }.to_json unless verify_token(uname, msg["token"].to_s)
+    new_sid = (($cmp_seq += 1) % 65000) + 1
+    $cmp_sessions[new_sid] = { user: uname, role: get_user_role(uname), ts: Time.now.to_i }
+    cmp_encode(0x02, { ok: true, sid: new_sid, role: get_user_role(uname) }.to_json, seq: 1, ack: seq, sid: new_sid, reliable: true)
+  when 0x03 # OP_PING
+    cmp_encode(0x04, body, seq: seq, ack: seq, sid: sid)
+  when 0x10 # OP_MOVE
+    sess = $cmp_sessions[sid]
+    lobby = (msg["lobby"] || "global-main-1").to_s
+    if sess && $lobbies[lobby] && $lobbies[lobby]["players"][sess[:user]]
+      p = $lobbies[lobby]["players"][sess[:user]]
+      p["x"] = msg["x"] if msg["x"]
+      p["y"] = msg["y"] if msg["y"]
+      p["dir"] = msg["dir"] if msg["dir"]
+      p["map"] = msg["map"] if msg["map"]
+      p["ts"] = Time.now.to_f
+    end
+    cmp_encode(0x11, { players: ($lobbies.dig(lobby, "players") || {}) }.to_json, seq: seq, ack: seq, sid: sid)
+  when 0xFF # OP_BYE
+    $cmp_sessions.delete(sid)
+    cmp_encode(0xFF, { ok: true }.to_json, seq: seq, ack: seq, sid: sid)
+  else
+    cmp_encode(opcode, { ok: true }.to_json, seq: seq, ack: seq, sid: sid)
+  end
+
+  { ok: true, frame: Base64.strict_encode64(reply_frame) }.to_json
+end
+
 get "/" do
   content_type :text
   prune_inactive_players
@@ -450,7 +521,7 @@ post "/api/admin/set_role" do
 
   halt 403, { error: "Only DEV can manage roles" }.to_json unless dev_user == "SYSTEM" && verify_token(dev_user, data["token"])
   halt 400, { error: "Cannot change DEV role" }.to_json if target == "SYSTEM"
-  halt 400, { error: "Invalid role" }.to_json unless %w[admin player].include?(new_role)
+  halt 400, { error: "Invalid role" }.to_json unless %w[system dev admin player].include?(new_role)
 
   acc = fb_get("users/#{target}")
   halt 404, { error: "User not found" }.to_json unless acc.is_a?(Hash)
@@ -461,7 +532,7 @@ end
 
 post "/api/admin/kick" do
   data = parse_json_body
-  halt 403, { error: "Unauthorized" }.to_json unless dev?(data["admin"])
+  halt 403, { error: "Unauthorized" }.to_json unless admin?(data["admin"])
   target = sanitize_username(data["target"])
   $kicked_users[target] = true
   $lobbies.each_value { |l| l["players"].delete(target) }
@@ -470,14 +541,14 @@ end
 
 post "/api/admin/announce" do
   data = parse_json_body
-  halt 403, { error: "Unauthorized" }.to_json unless dev?(data["admin"])
+  halt 403, { error: "Unauthorized" }.to_json unless admin?(data["admin"])
   $announcement = filter_text(data["message"].to_s)
   { status: "ok" }.to_json
 end
 
 post "/api/admin/delete_lobby" do
   data = parse_json_body
-  halt 403, { error: "Unauthorized" }.to_json unless dev?(data["admin"])
+  halt 403, { error: "Unauthorized" }.to_json unless admin?(data["admin"])
   lid = data["lobby"].to_s
   $lobbies.delete(lid) unless %w[global-main-1 global-rp-2].include?(lid)
   { status: "ok" }.to_json
@@ -500,12 +571,12 @@ post "/api/admin/ban" do
   actor = data["username"].to_s.strip.upcase
   halt 403, { error: "Invalid token" }.to_json unless verify_token(actor, data["token"])
   actor_role = get_user_role(actor)
-  halt 403, { error: "Admin or Dev only" }.to_json unless %w[dev admin].include?(actor_role)
+  halt 403, { error: "Admin or Dev only" }.to_json unless %w[system dev admin].include?(actor_role)
 
   target = data["target"].to_s.strip.upcase
   halt 400, { error: "Invalid target" }.to_json if target.empty? || target == "SYSTEM"
   target_role = get_user_role(target)
-  if target_role == "admin" && actor_role != "dev"
+  if target_role == "admin" && !%w[dev system].include?(actor_role)
     halt 403, { error: "Only DEV can ban an ADMIN" }.to_json
   end
 
@@ -552,7 +623,7 @@ post "/api/admin/unban" do
   actor = data["username"].to_s.strip.upcase
   halt 403, { error: "Invalid token" }.to_json unless verify_token(actor, data["token"])
   actor_role = get_user_role(actor)
-  halt 403, { error: "Admin or Dev only" }.to_json unless %w[dev admin].include?(actor_role)
+  halt 403, { error: "Admin or Dev only" }.to_json unless %w[system dev admin].include?(actor_role)
 
   target = data["target"].to_s.strip.upcase
   halt 400, { error: "Invalid target" }.to_json if target.empty?
