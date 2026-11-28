@@ -262,7 +262,7 @@ post "/v1/cmp/frame" do
 
   pkt = CMPNet.decode(frame)
   halt 400, { error: "Invalid CMP1 frame" }.to_json unless pkt
-  msg = JSON.parse(pkt[:body]) rescue {}
+  msg = CMPNet.json_decode(pkt[:body])
   seq = pkt[:seq]
   sid = pkt[:session_id]
 

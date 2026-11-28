@@ -1,10 +1,8 @@
 require "zlib"
-require "base64"
-require "json"
 
 module CMPNet
   MAGIC          = "CMP1".b
-  VERSION        = 1
+  VERSION        = 2
   OP_HELLO       = 0x01
   OP_WELCOME     = 0x02
   OP_PING        = 0x03
@@ -21,8 +19,35 @@ module CMPNet
   FLAG_ACK        = 0x02
   FLAG_COMPRESSED = 0x04
 
+  def self.json_encode(obj)
+    return obj if obj.is_a?(String)
+    return obj.to_json if obj.respond_to?(:to_json)
+    if obj.is_a?(Hash)
+      pairs = obj.map { |k, v| "\"#{k.to_s.gsub('"', '\"')}\":#{json_encode(v)}" }
+      "{#{pairs.join(',')}}"
+    elsif obj.is_a?(Array)
+      "[#{obj.map { |v| json_encode(v) }.join(',')}]"
+    elsif obj.is_a?(Numeric) || obj == true || obj == false
+      obj.to_s
+    elsif obj.nil?
+      "null"
+    else
+      "\"#{obj.to_s.gsub('"', '\"')}\""
+    end
+  end
+
+  def self.json_decode(str)
+    s = str.to_s.strip
+    return {} if s.empty?
+    return ChangedMP.parse_json(s) if defined?(ChangedMP) && ChangedMP.respond_to?(:parse_json)
+    return JSON.parse(s) if defined?(JSON)
+    {}
+  rescue => _e
+    {}
+  end
+
   def self.encode(opcode, payload = "", seq: 0, ack: 0, sid: 0, reliable: false, compress: true)
-    raw = payload.is_a?(String) ? payload.b : payload.to_json.b
+    raw = json_encode(payload).b
     flags = FLAG_ACK
     if compress && raw.bytesize > 96
       raw = Zlib::Deflate.deflate(raw, Zlib::BEST_SPEED)
@@ -65,6 +90,7 @@ module CMPNet
       @session_id = 0
       @reliable_out = {}
       @ping_ms = 0
+      @last_ping_ts = 0.0
     end
 
     def connected?; @connected; end
@@ -83,9 +109,18 @@ module CMPNet
         @sock.connect(host, p)
         @connected = true
       end
-      send_packet(OP_HELLO, { user: ChangedMP.username, token: ChangedMP.token, ver: VERSION }, reliable: true)
+      handshake!
     rescue => _e
       @connected = false
+    end
+
+    def handshake!
+      send_packet(OP_HELLO, { user: ChangedMP.username, token: ChangedMP.token, ver: VERSION }, reliable: true)
+    end
+
+    def ping!
+      @last_ping_ts = Time.now.to_f
+      send_packet(OP_PING, { ts: @last_ping_ts })
     end
 
     def send_packet(opcode, payload = "", reliable: false)
@@ -98,10 +133,13 @@ module CMPNet
         @sock.send(frame, 0)
         true
       elsif @http_url && defined?(ChangedMP)
-        res = ChangedMP.request(:post, "#{@http_url}/v1/cmp/frame", { frame: Base64.strict_encode64(frame) }.to_json)
+        b64 = [frame].pack("m0")
+        res = ChangedMP.request(:post, "#{@http_url}/v1/cmp/frame", "{\"frame\":\"#{b64}\"}")
         if res.is_a?(Hash) && res["frame"]
-          pkt = CMPNet.decode(Base64.decode64(res["frame"]))
+          pkt = CMPNet.decode(res["frame"].to_s.unpack1("m0"))
           handle_internal(pkt) if pkt
+        elsif opcode != OP_HELLO && @session_id == 0
+          handshake!
         end
         true
       else
@@ -154,6 +192,9 @@ module CMPNet
         true
       when OP_PING
         send_packet(OP_PONG, pkt[:body])
+        true
+      when OP_PONG
+        @ping_ms = ((Time.now.to_f - @last_ping_ts) * 1000.0).round if @last_ping_ts > 0
         true
       else
         false
