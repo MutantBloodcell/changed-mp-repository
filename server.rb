@@ -139,6 +139,41 @@ before do
   end
 end
 
+class ChangedMPV1Router
+  V1_MAP = {
+    "/v1/players/register"    => "/api/register",
+    "/v1/players/login"       => "/api/login",
+    "/v1/players/verify"      => "/api/verify",
+    "/v1/players/profile"     => "/api/profile",
+    "/v1/players/profile/bio" => "/api/profile/bio",
+    "/v1/players/friends/add" => "/api/friends/add",
+    "/v1/players/ban-status"  => "/api/ban_status",
+    "/v1/teleport/servers"    => "/api/lobbies",
+    "/v1/teleport/create"     => "/api/lobbies/create",
+    "/v1/teleport/sync"       => "/api/sync",
+    "/v1/datastores/get"      => "/api/saves",
+    "/v1/datastores/set"      => "/api/saves/save",
+    "/v1/admin/set-role"      => "/api/admin/set_role",
+    "/v1/admin/delete-lobby"  => "/api/admin/delete_lobby"
+  }.freeze
+
+  def initialize(app); @app = app; end
+
+  def call(env)
+    p = env["PATH_INFO"].to_s
+    if p.start_with?("/v1/")
+      mapped = V1_MAP[p] || (p.start_with?("/v1/admin/") ? p.sub("/v1/admin/", "/api/admin/") : nil)
+      if mapped
+        env["PATH_INFO"] = mapped
+        env["REQUEST_PATH"] = mapped
+      end
+    end
+    @app.call(env)
+  end
+end
+
+use ChangedMPV1Router
+
 get "/" do
   content_type :text
   prune_inactive_players
