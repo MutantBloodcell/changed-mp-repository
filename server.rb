@@ -107,6 +107,38 @@ before do
   content_type :json unless request.path_info == "/"
 end
 
+
+# ============================================================================
+# ROBLOX-STYLE VERSIONED SERVICE ARCHITECTURE (/v1/*)
+# ============================================================================
+V1_LEGACY_MAP = {
+  "/api/register"      => "/v1/players/register",
+  "/api/login"         => "/v1/players/login",
+  "/api/verify"        => "/v1/players/verify",
+  "/api/profile"       => "/v1/players/profile",
+  "/api/profile/bio"   => "/v1/players/profile/bio",
+  "/api/friends/add"   => "/v1/players/friends/add",
+  "/api/ban_status"    => "/v1/players/ban-status",
+  "/api/lobbies"       => "/v1/teleport/servers",
+  "/api/lobbies/create"=> "/v1/teleport/create",
+  "/api/sync"          => "/v1/teleport/sync",
+  "/api/saves"         => "/v1/datastores/get",
+  "/api/saves/save"    => "/v1/datastores/set",
+  "/api/admin/set_role"=> "/v1/admin/set-role",
+  "/api/admin/delete_lobby" => "/v1/admin/delete-lobby"
+}.freeze
+
+before do
+  if request.path_info.start_with?("/v1/")
+    rev = V1_LEGACY_MAP.key(request.path_info)
+    if rev
+      request.path_info = rev
+    elsif request.path_info.start_with?("/v1/admin/")
+      request.path_info = request.path_info.sub("/v1/admin/", "/api/admin/")
+    end
+  end
+end
+
 get "/" do
   content_type :text
   prune_inactive_players
