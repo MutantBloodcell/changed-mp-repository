@@ -1,0 +1,75 @@
+require 'sinatra/base'
+require 'faye/websocket'
+require 'json'
+require_relative \
+  'cmpnet/protocol'
+require_relative \
+  'cmpnet/auth'
+require_relative \
+  'cmpnet/servers'
+require_relative \
+  'cmpnet/realtime'
+
+class CMPServerApp < Sinatra::Base
+  REG =
+    CMPNet::ServerRegistry.new
+  RT =
+    CMPNet::RealtimeHandler.new(
+      REG
+    )
+
+  before do
+    if Faye::WebSocket
+       .websocket?(env)
+      ws = Faye::WebSocket.new(
+        env, nil, { ping: 25 }
+      )
+      RT.handle(ws)
+      halt ws.rack_response
+    end
+    content_type :json
+  end
+
+  get '/' do
+    h = 'changed-mp-repository'
+    d = 'onrender.com'
+    {
+      game: 'Changed MP',
+      protocol:
+        CMPNet::PROTOCOL_VERSION,
+      status: 'online',
+      url: "https://#{h}.#{d}"
+    }.to_json
+  end
+
+  post '/api/auth/register' do
+    b = request.body.read
+    data = JSON.parse(b) \
+      rescue {}
+    res = CMPNet::Auth.register(
+      data['username'],
+      data['password']
+    )
+    status(res[:ok] ? 200 : 400)
+    res.to_json
+  end
+
+  post '/api/auth/login' do
+    b = request.body.read
+    data = JSON.parse(b) \
+      rescue {}
+    res = CMPNet::Auth.login(
+      data['username'],
+      data['password']
+    )
+    status(res[:ok] ? 200 : 401)
+    res.to_json
+  end
+
+  get '/api/servers' do
+    {
+      ok: true,
+      servers: REG.list
+    }.to_json
+  end
+end

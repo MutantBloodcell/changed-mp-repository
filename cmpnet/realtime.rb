@@ -1,0 +1,349 @@
+require_relative 'protocol'
+require_relative 'auth'
+
+module CMPNet
+  class RealtimeHandler
+    RANK = {
+      'player' => 0,
+      'admin'  => 1,
+      'dev'    => 2,
+      'system' => 3
+    }.freeze
+
+    def initialize(reg)
+      @reg = reg
+      @clients = {}
+    end
+
+    def handle(ws)
+      @clients[ws] = {
+        authed: false,
+        server_id: nil,
+        map_id: 0,
+        x: 0, y: 0, dir: 2
+      }
+
+      ws.on :message do |ev|
+        pkt = CMPNet.decode(
+          ev.data
+        )
+        next unless pkt
+        op, pay = pkt
+        on_pkt(ws, op, pay)
+      end
+
+      ws.on :close do
+        disconnect(ws)
+      end
+    end
+
+    private
+
+    def send_pkt(ws, op, p = {})
+      bytes = CMPNet.encode(
+        op, p
+      ).bytes
+      ws.send(bytes)
+    end
+
+    def on_pkt(ws, op, pay)
+      st = @clients[ws]
+      return unless st
+
+      case op
+      when Opcode::PING
+        send_pkt(
+          ws, Opcode::PONG,
+          { t: pay[:t] }
+        )
+
+      when Opcode::HANDSHAKE
+        u = Auth.verify_token(
+          pay[:token]
+        )
+        unless u
+          send_pkt(
+            ws, Opcode::ERROR,
+            { message: 'Bad auth' }
+          )
+          ws.close
+          return
+        end
+        st.merge!(
+          authed: true,
+          username: u[:username],
+          key: u[:key],
+          role: u[:role]
+        )
+        send_pkt(
+          ws, Opcode::HANDSHAKE,
+          {
+            ok: true,
+            username: u[:username],
+            role: u[:role],
+            servers: @reg.list
+          }
+        )
+
+      when Opcode::SERVER_LIST
+        return unless st[:authed]
+        send_pkt(
+          ws, Opcode::SERVER_LIST,
+          { servers: @reg.list }
+        )
+
+      when Opcode::JOIN_SERVER
+        return unless st[:authed]
+        sid = pay[:server_id].to_s
+        unless @reg.valid_server?(
+          sid
+        )
+          send_pkt(
+            ws, Opcode::ERROR,
+            { message: 'Bad server' }
+          )
+          return
+        end
+        leave_server(ws)
+        st[:server_id] = sid
+        @reg.room(sid)[ws] = st
+        send_pkt(
+          ws, Opcode::JOIN_SERVER,
+          {
+            ok: true,
+            server_id: sid
+          }
+        )
+        n = st[:username]
+        bcast_srv(
+          sid, Opcode::SYSTEM_MSG,
+          {
+            role: 'system',
+            text: "#{n} joined."
+          }
+        )
+
+      when Opcode::MAP_CHANGE
+        return unless in_srv?(st)
+        old = st[:map_id]
+        st[:map_id] =
+          pay[:map_id].to_i
+        st[:x] = pay[:x].to_i
+        st[:y] = pay[:y].to_i
+        st[:dir] = pay[:dir].to_i
+        bcast_map(
+          st[:server_id], old,
+          Opcode::PLAYER_LEAVE,
+          {
+            username: st[:username]
+          },
+          ws
+        )
+
+      when Opcode::PLAYER_MOVE
+        return unless in_srv?(st)
+        st[:map_id] =
+          pay[:map_id].to_i \
+          if pay[:map_id]
+        st[:x] = pay[:x].to_i
+        st[:y] = pay[:y].to_i
+        st[:dir] = pay[:dir].to_i
+        st[:pat] =
+          pay[:pattern].to_i
+        st[:cname] =
+          pay[:char_name].to_s
+        st[:cidx] =
+          pay[:char_index].to_i
+
+        bcast_map(
+          st[:server_id],
+          st[:map_id],
+          Opcode::PLAYER_MOVE,
+          {
+            username: st[:username],
+            role: st[:role],
+            x: st[:x],
+            y: st[:y],
+            dir: st[:dir],
+            pattern: st[:pat],
+            char_name: st[:cname],
+            char_index: st[:cidx]
+          },
+          ws
+        )
+
+      when Opcode::CHAT_MSG
+        return unless in_srv?(st)
+        txt = pay[:text]
+              .to_s.strip
+        return if txt.empty?
+
+        if txt.start_with?('/')
+          on_cmd(ws, st, txt)
+        else
+          bcast_srv(
+            st[:server_id],
+            Opcode::CHAT_MSG,
+            {
+              username:
+                st[:username],
+              role: st[:role],
+              text: txt
+            }
+          )
+        end
+      end
+    end
+
+    def on_cmd(ws, st, txt)
+      pts = txt.split(' ')
+      cmd = pts[0].downcase
+      rk = RANK[st[:role]] || 0
+      sid = st[:server_id]
+
+      case cmd
+      when '/announce'
+        if rk < 1
+          return sys_msg(
+            ws, 'Denied.'
+          )
+        end
+        msg = pts[1..-1].join(' ')
+        bcast_srv(
+          sid, Opcode::SYSTEM_MSG,
+          {
+            role: 'system',
+            text: "[NEWS] #{msg}"
+          }
+        )
+
+      when '/kick'
+        if rk < 1
+          return sys_msg(
+            ws, 'Denied.'
+          )
+        end
+        tgt = pts[1].to_s
+        tws = find_ws(sid, tgt)
+        if tws
+          send_pkt(
+            tws, Opcode::ERROR,
+            { message: 'Kicked' }
+          )
+          tws.close
+          bcast_srv(
+            sid,
+            Opcode::SYSTEM_MSG,
+            {
+              role: 'system',
+              text: "#{tgt} kicked"
+            }
+          )
+        end
+
+      when '/ban'
+        if rk < 1
+          return sys_msg(
+            ws, 'Denied.'
+          )
+        end
+        tgt = pts[1].to_s
+        if Auth.ban_user(tgt, true)
+          tws = find_ws(sid, tgt)
+          tws&.close
+          bcast_srv(
+            sid,
+            Opcode::SYSTEM_MSG,
+            {
+              role: 'system',
+              text: "#{tgt} banned"
+            }
+          )
+        end
+
+      when '/setrole'
+        if rk < 2
+          return sys_msg(
+            ws, 'Dev required.'
+          )
+        end
+        tgt = pts[1].to_s
+        nr = pts[2].to_s.downcase
+        if Auth.set_role(tgt, nr)
+          tws = find_ws(sid, tgt)
+          @clients[tws][:role] =
+            nr if tws
+          sys_msg(
+            ws,
+            "#{tgt} -> #{nr}"
+          )
+        end
+      else
+        sys_msg(
+          ws, "Unknown: #{cmd}"
+        )
+      end
+    end
+
+    def sys_msg(ws, t)
+      send_pkt(
+        ws, Opcode::SYSTEM_MSG,
+        { role: 'system', text: t }
+      )
+    end
+
+    def in_srv?(st)
+      st[:authed] && st[:server_id]
+    end
+
+    def find_ws(sid, name)
+      rm = @reg.room(sid) || {}
+      rm.each do |cws, st|
+        if st[:username]
+           .casecmp?(name)
+          return cws
+        end
+      end
+      nil
+    end
+
+    def bcast_srv(sid, op, p, ex = nil)
+      rm = @reg.room(sid) || {}
+      rm.each_key do |cws|
+        next if cws == ex
+        send_pkt(cws, op, p)
+      end
+    end
+
+    def bcast_map(sid, mid, op, p, ex = nil)
+      rm = @reg.room(sid) || {}
+      rm.each do |cws, st|
+        next if cws == ex ||
+                st[:map_id] != mid
+        send_pkt(cws, op, p)
+      end
+    end
+
+    def leave_server(ws)
+      st = @clients[ws]
+      return unless st &&
+                    st[:server_id]
+      sid = st[:server_id]
+      @reg.room(sid)&.delete(ws)
+      bcast_map(
+        sid, st[:map_id],
+        Opcode::PLAYER_LEAVE,
+        {
+          username: st[:username]
+        },
+        ws
+      )
+      st[:server_id] = nil
+    end
+
+    def disconnect(ws)
+      leave_server(ws)
+      @clients.delete(ws)
+    end
+  end
+end

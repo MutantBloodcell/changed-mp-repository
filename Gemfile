@@ -1,7 +1,6 @@
-source "https://rubygems.org"
-
-gem "sinatra", "~> 4.0"
-gem "sinatra-contrib", "~> 4.0"
-gem "rackup"
-gem "puma", "~> 6.4"
-gem "json"
+source 'https://rubygems.org'
+gem 'sinatra', '~> 4.0'
+gem 'puma', '~> 6.4'
+gem 'faye-websocket', '~> 0.11'
+gem 'bcrypt', '~> 3.1'
+gem 'json', '~> 2.7'
