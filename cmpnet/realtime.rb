@@ -416,121 +416,355 @@ module CMPNet
   end
 end
 
-module CMPNet
-  class HttpRelay
-    def initialize(reg)
-      @reg = reg
-      @sessions = {}
-    end
 
-    def push_in(tok, pkts)
-      u = Auth.verify_token(tok)
-      return nil unless u
-      st = (@sessions[tok] ||= {
-        :user => u,
-        :sid => nil,
-        :map => 0,
-        :x => 0, :y => 0,
-        :dir => 2,
-        :out => [],
-        :seen => Time.now.to_i
-      })
-      st[:seen] = Time.now.to_i
-      pkts.each do |pkt|
-        op = pkt["op"].to_i
-        pay = pkt["d"] || {}
-        handle_pkt(tok, st, op, pay)
+  module CMPNet
+    class HttpRelay
+      RANK = {
+        'player' => 0,
+        'admin'  => 1,
+        'dev'    => 2,
+        'system' => 3
+      }.freeze
+
+      def initialize(reg)
+        @reg = reg
+        @sessions = {}
       end
-      msgs = st[:out].dup
-      st[:out].clear
-      {
-        "ok" => true,
-        "username" => u[:username],
-        "role" => u[:role],
-        "servers" => @reg.list,
-        "packets" => msgs
-      }
-    end
 
-    def handle_pkt(tok, st, op, d)
-      sid = st[:sid]
-      u = st[:user]
-      case op
-      when Opcode::SERVER_LIST
-        q(st, Opcode::SERVER_LIST,
-          { "servers" => @reg.list })
-      when Opcode::JOIN_SERVER
-        nsid = d["server_id"].to_s
-        if @reg.valid_server?(nsid)
-          st[:sid] = nsid
-          fe = @reg.fe_enabled?(nsid)
-          q(st, Opcode::JOIN_SERVER,
+      def push_in(tok, pkts)
+        u = Auth.verify_token(tok)
+        return nil unless u
+        st = (@sessions[tok] ||= {
+          :user => u,
+          :sid => nil,
+          :map => 2,
+          :x => 9, :y => 21,
+          :dir => 2,
+          :out => [],
+          :seen => Time.now.to_i
+        })
+        st[:seen] = Time.now.to_i
+        cleanup_stale
+        pkts.each do |pkt|
+          op = pkt["op"].to_i
+          pay = pkt["d"] || {}
+          handle_pkt(
+            tok, st, op, pay
+          )
+        end
+        msgs = st[:out].dup
+        st[:out].clear
+        {
+          "ok" => true,
+          "username" =>
+            u[:username],
+          "role" => u[:role],
+          "servers" =>
+            list_with_http,
+          "roster" =>
+            roster_for(st[:sid]),
+          "packets" => msgs
+        }
+      end
+
+      def cleanup_stale
+        cut = Time.now.to_i - 20
+        @sessions.delete_if do
+
+          |_, s|
+          s[:seen] < cut
+        end
+      end
+
+      def list_with_http
+        @reg.list.map do |srv|
+          sid = srv[:id]
+          hc = @sessions.count do
+
+            |_, s|
+            s[:sid] == sid
+          end
+          srv.merge(
+            online:
+              srv[:online] + hc
+          )
+        end
+      end
+
+      def roster_for(sid)
+        return [] unless sid
+        list = []
+        @sessions.each_value do
+
+          |s|
+          next unless
+            s[:sid] == sid
+          u = s[:user]
+          list << {
+            "username" =>
+              u[:username],
+            "role" => u[:role],
+            "map_id" => s[:map]
+          }
+        end
+        list.sort_by do |p|
+          -(RANK[p["role"]] || 0)
+        end
+      end
+
+      def handle_pkt(
+        tok, st, op, d
+      )
+        sid = st[:sid]
+        u = st[:user]
+        case op
+        when Opcode::SERVER_LIST
+          q(st,
+            Opcode::SERVER_LIST,
             {
-              "ok" => true,
-              "server_id" => nsid,
-              "filtering_enabled" => fe
+              "servers" =>
+                list_with_http
             })
-          bcast(nsid,
+        when Opcode::JOIN_SERVER
+          nsid =
+            d["server_id"].to_s
+          if @reg.valid_server?(
+            nsid
+          )
+            st[:sid] = nsid
+            fe = @reg.fe_enabled?(
+              nsid
+            )
+            q(st,
+              Opcode::JOIN_SERVER,
+              {
+                "ok" => true,
+                "server_id" =>
+                  nsid,
+                "filtering_enabled" =>
+                  fe
+              })
+            bcast(nsid,
+              Opcode::SYSTEM_MSG,
+              {
+                "role" => "system",
+                "text" =>
+                  "#{u[:username]}" \
+                  " joined."
+              })
+          end
+        when Opcode::MAP_CHANGE
+          st[:map] =
+            d["map_id"].to_i
+          st[:x] = d["x"].to_i
+          st[:y] = d["y"].to_i
+          st[:dir] = d["dir"].to_i
+        when Opcode::PLAYER_MOVE
+          return unless sid
+          st[:map] =
+            d["map_id"].to_i
+          st[:x] = d["x"].to_i
+          st[:y] = d["y"].to_i
+          st[:dir] = d["dir"].to_i
+          bcast_map(sid,
+            st[:map],
+            Opcode::PLAYER_MOVE,
+            {
+              "username" =>
+                u[:username],
+              "role" => u[:role],
+              "x" => st[:x],
+              "y" => st[:y],
+              "dir" => st[:dir],
+              "pattern" =>
+                d["pattern"].to_i,
+              "char_name" =>
+                d["char_name"].to_s,
+              "char_index" =>
+                d["char_index"].to_i
+            }, tok)
+        when Opcode::CHAT_MSG
+          return unless sid
+          txt =
+            d["text"].to_s.strip
+          return if txt.empty?
+          if txt.start_with?('/')
+            on_cmd(st, txt)
+          else
+            bcast(sid,
+              Opcode::CHAT_MSG,
+              {
+                "username" =>
+                  u[:username],
+                "role" => u[:role],
+                "text" => txt
+              })
+          end
+        end
+      end
+
+      def on_cmd(st, txt)
+        pts = txt.split(' ')
+        cmd = pts.downcase
+        u = st[:user]
+        rk = RANK[u[:role]] || 0
+        sid = st[:sid]
+
+        case cmd
+        when '/announce'
+          if rk < 1
+            return sys(
+              st, 'Denied.'
+            )
+          end
+          msg =
+            pts[1..-1].join(' ')
+          bcast(sid,
             Opcode::SYSTEM_MSG,
             {
               "role" => "system",
               "text" =>
-                "#{u[:username]}" \
-                " joined."
+                "[NEWS] #{msg}"
             })
+        when '/kick'
+          if rk < 1
+            return sys(
+              st, 'Denied.'
+            )
+          end
+          tgt = pts.to_s
+          @sessions.delete_if do
+
+            |_, s|
+            s[:user][:username]
+              .casecmp?(tgt)
+          end
+          bcast(sid,
+            Opcode::SYSTEM_MSG,
+            {
+              "role" => "system",
+              "text" =>
+                "#{tgt} kicked"
+            })
+        when '/ban'
+          if rk < 1
+            return sys(
+              st, 'Denied.'
+            )
+          end
+          tgt = pts.to_s
+          if Auth.ban_user(
+            tgt, true
+          )
+            @sessions.delete_if do
+
+              |_, s|
+              s[:user][:username]
+                .casecmp?(tgt)
+            end
+            bcast(sid,
+              Opcode::SYSTEM_MSG,
+              {
+                "role" => "system",
+                "text" =>
+                  "#{tgt} banned"
+              })
+          end
+        when '/setrole'
+          if rk < 2
+            return sys(
+              st,
+              'System/Dev only.'
+            )
+          end
+          tgt = pts.to_s
+          nr = pts.to_s.downcase
+          if Auth.set_role(
+            tgt, nr
+          )
+            @sessions.each_value do
+
+              |s|
+              if s[:user][:username]
+                 .casecmp?(tgt)
+                s[:user][:role] =
+                  nr
+              end
+            end
+            sys(st,
+              "#{tgt} -> #{nr}"
+            )
+          else
+            sys(st,
+              'Bad user/role'
+            )
+          end
+        when '/fe'
+          if rk < 2
+            return sys(
+              st,
+              'System/Dev only.'
+            )
+          end
+          arg = pts.to_s.downcase
+          if arg == 'on' ||
+             arg == 'off'
+            v = (arg == 'on')
+            @reg.set_fe(sid, v)
+            bcast(sid,
+              Opcode::FE_STATE,
+              {
+                "filtering_enabled" =>
+                  v
+              })
+            bcast(sid,
+              Opcode::SYSTEM_MSG,
+              {
+                "role" => "system",
+                "text" =>
+                  "FE #{arg.upcase}"
+              })
+          end
+        else
+          sys(st,
+            "Unknown: #{cmd}"
+          )
         end
-      when Opcode::MAP_CHANGE
-        st[:map] = d["map_id"].to_i
-        st[:x] = d["x"].to_i
-        st[:y] = d["y"].to_i
-        st[:dir] = d["dir"].to_i
-      when Opcode::PLAYER_MOVE
-        return unless sid
-        st[:map] = d["map_id"].to_i
-        st[:x] = d["x"].to_i
-        st[:y] = d["y"].to_i
-        st[:dir] = d["dir"].to_i
-        bcast(sid,
-          Opcode::PLAYER_MOVE,
+      end
+
+      def sys(st, t)
+        q(st, Opcode::SYSTEM_MSG,
           {
-            "username" => u[:username],
-            "role" => u[:role],
-            "x" => st[:x],
-            "y" => st[:y],
-            "dir" => st[:dir],
-            "pattern" =>
-              d["pattern"].to_i,
-            "char_name" =>
-              d["char_name"].to_s,
-            "char_index" =>
-              d["char_index"].to_i
-          }, tok)
-      when Opcode::CHAT_MSG
-        return unless sid
-        txt = d["text"].to_s.strip
-        return if txt.empty?
-        bcast(sid,
-          Opcode::CHAT_MSG,
-          {
-            "username" => u[:username],
-            "role" => u[:role],
-            "text" => txt
+            "role" => "system",
+            "text" => t
           })
       end
-    end
 
-    def q(st, op, d)
-      st[:out] << {
-        "op" => op, "d" => d
-      }
-    end
+      def q(st, op, d)
+        st[:out] << {
+          "op" => op, "d" => d
+        }
+      end
 
-    def bcast(sid, op, d, ex = nil)
-      @sessions.each do |t, s|
-        next if t == ex ||
-                s[:sid] != sid
-        q(s, op, d)
+      def bcast(
+        sid, op, d, ex = nil
+      )
+        @sessions.each do |t, s|
+          next if t == ex ||
+                  s[:sid] != sid
+          q(s, op, d)
+        end
+      end
+
+      def bcast_map(
+        sid, mid, op, d, ex = nil
+      )
+        @sessions.each do |t, s|
+          next if t == ex ||
+                  s[:sid] != sid ||
+                  s[:map] != mid
+          q(s, op, d)
+        end
       end
     end
   end
-end
