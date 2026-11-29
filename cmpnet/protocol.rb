@@ -9,9 +9,11 @@ module CMPNet
     PONG         = 0x03
     SERVER_LIST  = 0x10
     JOIN_SERVER  = 0x11
+    LEAVE_SERVER = 0x12
     MAP_CHANGE   = 0x20
     PLAYER_MOVE  = 0x21
     PLAYER_LEAVE = 0x22
+    SWITCH_SYNC  = 0x23
     CHAT_MSG     = 0x30
     SYSTEM_MSG   = 0x31
     ADMIN_CMD    = 0x40

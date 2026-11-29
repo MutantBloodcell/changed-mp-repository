@@ -553,7 +553,46 @@ end
                   " joined."
               })
           end
-        when Opcode::MAP_CHANGE
+when Opcode::LEAVE_SERVER
+  if sid
+    rsn =
+      d["reason"].to_s
+    msg = rsn.empty? ?
+      "#{u[:username]}" \
+      " left." :
+      "#{u[:username]}" \
+      " #{rsn}"
+    bcast(sid,
+      Opcode::SYSTEM_MSG,
+      {
+        "role" => "system",
+        "text" => msg
+      }, tok)
+    bcast_map(sid,
+      st[:map],
+      Opcode::PLAYER_LEAVE,
+      {
+        "username" =>
+          u[:username]
+      }, tok)
+    st[:sid] = nil
+  end
+when Opcode::SWITCH_SYNC
+  return unless sid
+  sw_id =
+    d["switch_id"].to_i
+  val =
+    (d["val"] == true)
+  if sw_id > 0
+    bcast(sid,
+      Opcode::SWITCH_SYNC,
+      {
+        "switch_id" =>
+          sw_id,
+        "val" => val
+      }, tok)
+  end
+when Opcode::MAP_CHANGE
           st[:map] =
             d["map_id"].to_i
           st[:x] = d["x"].to_i
