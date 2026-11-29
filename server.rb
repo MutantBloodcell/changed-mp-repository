@@ -714,13 +714,13 @@ post "/v1/players/profile/bio" do
   { "ok" => true, "bio" => bio }.to_json
 end
 
-get "/api/commands" do
+get "/v1/commands" do
   content_type :json
   list = fb_get("commands") || []
   { "ok" => true, "commands" => list }.to_json
 end
 
-post "/api/commands/sync" do
+post "/v1/commands/sync" do
   content_type :json
   data = JSON.parse(request.body.read) rescue {}
   u = find_user_key(data["username"]).to_s
