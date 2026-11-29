@@ -165,10 +165,11 @@ post "/v1/teleport/sync" do
   prev = $lobbies[lid]["players"][u.upcase]
   nx, ny, nmap = d["x"].to_i, d["y"].to_i, d["map"].to_i
 
-  if $filtering_enabled && role_rank(rec["role"]) < 2 && prev && prev["map"].to_i == nmap
+  if $filtering_enabled && role_rank(rec["role"]) < 2 && prev
+    same_map = (prev["map"].to_i == nmap)
     dx = (nx - prev["x"].to_i).abs
     dy = (ny - prev["y"].to_i).abs
-    halt 403, { error: "FilteringEnabled: invalid movement" }.to_json if dx > 6 || dy > 6
+    halt 200, { ok: true, filtering_enabled: true, replicated: false, players: $lobbies[lid]["players"] }.to_json if !same_map || dx > 6 || dy > 6
   end
 
   $lobbies[lid]["players"][u.upcase] = {
