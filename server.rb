@@ -705,6 +705,18 @@ get %r{A/(?:api|v1/players)/profile(?:/([^/]+))?z} do |path_u|
   halt 404, { error: "Not found: #{u_param}" }.to_json
 end
 
+get %r{A/(?:api|v1/players)/profile(?:/([^/]+))?z} do |path_u|
+  content_type :json
+  u_param = (path_u || params["username"] || params["user"] || "").to_s.strip
+  users = fb_get("users") || {}
+  rec = users.is_a?(Hash) ? users.values.find { |v| v.is_a?(Hash) && v["username"].to_s.casecmp?(u_param) } : nil
+  if rec
+    r = rec["username"].to_s.casecmp?("System") ? "system" : (rec["role"] || "player")
+    halt 200, { ok: true, status: "ok", username: rec["username"], role: r, bio: rec["bio"].to_s, friends: rec["friends"] || [], online: true }.to_json
+  end
+  halt 404, { error: "Not found: #{u_param}" }.to_json
+end
+
 get "/api/profile" do
   u_param = params["username"].to_s.strip
   if u_param.casecmp?("System")
