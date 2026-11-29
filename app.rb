@@ -11,6 +11,7 @@ require_relative \
   'cmpnet/realtime'
 
 class CMPServerApp < Sinatra::Base
+  set :protection, false
   REG =
     CMPNet::ServerRegistry.new
   RT =
