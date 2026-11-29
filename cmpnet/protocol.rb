@@ -17,6 +17,8 @@ module CMPNet
     CHAT_MSG     = 0x30
     SYSTEM_MSG   = 0x31
     ADMIN_CMD    = 0x40
+    KICKED       = 0x41
+    BANNED       = 0x42
     MOD_EVENT    = 0x50
     FE_STATE     = 0x51
     ERROR        = 0xFF

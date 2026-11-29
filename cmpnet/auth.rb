@@ -10,6 +10,8 @@ module CMPNet
       player admin dev system
     ].freeze
 
+    TTL_30D = 30 * 86_400
+
     def self.secret
       s = ENV['SESSION_SECRET']
           .to_s.strip
@@ -28,6 +30,61 @@ module CMPNet
     def self.norm(name)
       name.to_s.strip.downcase
           .gsub(/[^a-z0-9_]/, '')
+    end
+
+    def self.parse_dur(str)
+      s = str.to_s.strip.downcase
+      if s == 'perm' ||
+         s == 'permanent'
+        return [0, 'Permanent']
+      end
+      if s =~ /^(\d+)h$/
+        hrs = $1.to_i
+        return [
+          Time.now.to_i +
+            hrs * 3600,
+          "#{hrs} hour(s)"
+        ]
+      end
+      if s =~ /^(\d+)d$/
+        days = $1.to_i
+        return [
+          Time.now.to_i +
+            days * 86_400,
+          "#{days} day(s)"
+        ]
+      end
+      nil
+    end
+
+    def self.check_ban(u)
+      return nil unless
+        u && u['banned']
+      until_ts =
+        u['ban_until'].to_i
+      if until_ts > 0 &&
+         Time.now.to_i >=
+           until_ts
+        c = norm(u['username'])
+        Firebase.patch(
+          "users/#{c}",
+          {
+            banned: false,
+            ban_reason: '',
+            ban_until: 0
+          }
+        )
+        return nil
+      end
+      {
+        ok: false,
+        banned: true,
+        reason:
+          u['ban_reason'].to_s,
+        ban_until: until_ts,
+        duration:
+          u['ban_dur'].to_s
+      }
     end
 
     def self.register(user, pass)
@@ -77,6 +134,9 @@ module CMPNet
           .create(pass),
         role: role,
         banned: false,
+        ban_reason: '',
+        ban_until: 0,
+        ban_dur: '',
         created_at: Time.now.to_i
       }
 
@@ -97,12 +157,9 @@ module CMPNet
           error: 'Bad login'
         }
       end
-      if u['banned']
-        return {
-          ok: false,
-          error: 'Account banned'
-        }
-      end
+
+      ban = check_ban(u)
+      return ban if ban
 
       hash = BCrypt::Password.new(
         u['password_hash']
@@ -120,12 +177,13 @@ module CMPNet
     def self.make_token(c, u)
       r = u['role'] || 'player'
       un = u['username']
+      exp = Time.now.to_i +
+            TTL_30D
       pay = {
         username: un,
         key: c,
         role: r,
-        exp: Time.now.to_i +
-             86_400 * 30
+        exp: exp
       }.to_json
       b64 = Base64
             .urlsafe_encode64(
@@ -136,7 +194,8 @@ module CMPNet
         ok: true,
         token: "#{b64}.#{sig}",
         username: un,
-        role: r
+        role: r,
+        expires_at: exp
       }
     end
 
@@ -160,8 +219,9 @@ module CMPNet
       u = Firebase.get(
         "users/#{ses['key']}"
       )
-      return nil if
-        !u || u['banned']
+      return nil unless u
+      ban = check_ban(u)
+      return ban if ban
 
       {
         username: u['username'],
@@ -188,17 +248,38 @@ module CMPNet
       true
     end
 
-    def self.ban_user(tgt, b)
+    def self.ban_user(
+      tgt, dur_str, reason
+    )
       c = norm(tgt)
       u = Firebase.get(
         "users/#{c}"
       )
-      return false unless u
+      return nil unless u
+      parsed = parse_dur(
+        dur_str
+      )
+      return nil unless parsed
+      until_ts, dur_lbl = parsed
+      rsn = reason.to_s.strip
+      rsn = 'No reason given' \
+        if rsn.empty?
+
       Firebase.patch(
         "users/#{c}",
-        { banned: b }
+        {
+          banned: true,
+          ban_reason: rsn,
+          ban_until: until_ts,
+          ban_dur: dur_lbl
+        }
       )
-      true
+      {
+        username: u['username'],
+        reason: rsn,
+        ban_until: until_ts,
+        duration: dur_lbl
+      }
     end
   end
 end

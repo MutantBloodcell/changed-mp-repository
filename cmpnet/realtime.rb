@@ -807,3 +807,271 @@ when Opcode::MAP_CHANGE
       end
     end
   end
+
+module CMPNet
+  class HttpRelay
+    RANK = {
+      'player' => 0,
+      'admin'  => 1,
+      'dev'    => 2,
+      'system' => 3
+    }.freeze
+
+    def initialize(reg)
+      @reg = reg
+      @sessions = {}
+      @kicked = {}
+      @banned = {}
+    end
+
+    def push_in(tok, pkts)
+      if @banned[tok]
+        b = @banned.delete(tok)
+        return {
+          "ok" => false,
+          "banned" => true,
+          "reason" => b[:reason],
+          "ban_until" => b[:ban_until],
+          "duration" => b[:duration]
+        }
+      end
+
+      if @kicked[tok]
+        k = @kicked.delete(tok)
+        return {
+          "ok" => true,
+          "packets" => [{
+            "op" => Opcode::KICKED,
+            "d" => { "reason" => k }
+          }]
+        }
+      end
+
+      u = Auth.verify_token(tok)
+      return nil unless u
+      if u[:banned]
+        return {
+          "ok" => false,
+          "banned" => true,
+          "reason" => u[:reason],
+          "ban_until" => u[:ban_until],
+          "duration" => u[:duration]
+        }
+      end
+
+      st = (@sessions[tok] ||= {
+        :user => u, :sid => nil,
+        :map => 2, :x => 9, :y => 21,
+        :dir => 2, :out => [],
+        :seen => Time.now.to_i
+      })
+      st[:seen] = Time.now.to_i
+      cleanup_stale
+      pkts.each do |pkt|
+        handle_pkt(tok, st,
+          pkt["op"].to_i,
+          pkt["d"] || {})
+      end
+      msgs = st[:out].dup
+      st[:out].clear
+      {
+        "ok" => true,
+        "username" => u[:username],
+        "role" => u[:role],
+        "servers" => list_with_http,
+        "roster" => roster_for(st[:sid]),
+        "packets" => msgs
+      }
+    end
+    def cleanup_stale
+      cut = Time.now.to_i - 25
+      @sessions.delete_if { |_, s| s[:seen] < cut }
+    end
+
+    def list_with_http
+      @reg.list.map do |srv|
+        sid = srv[:id]
+        hc = @sessions.count { |_, s| s[:sid] == sid }
+        srv.merge(online: srv[:online] + hc)
+      end
+    end
+
+    def roster_for(sid)
+      return [] unless sid
+      list = []
+      @sessions.each_value do |s|
+        next unless s[:sid] == sid
+        u = s[:user]
+        list << {
+          "username" => u[:username],
+          "role" => u[:role],
+          "map_id" => s[:map]
+        }
+      end
+      list.sort_by { |p| -(RANK[p["role"]] || 0) }
+    end
+
+    def handle_pkt(tok, st, op, d)
+      sid = st[:sid]
+      u = st[:user]
+      case op
+      when Opcode::SERVER_LIST
+        q(st, Opcode::SERVER_LIST,
+          { "servers" => list_with_http })
+      when Opcode::JOIN_SERVER
+        nsid = d["server_id"].to_s
+        if @reg.valid_server?(nsid)
+          st[:sid] = nsid
+          fe = @reg.fe_enabled?(nsid)
+          q(st, Opcode::JOIN_SERVER, {
+            "ok" => true, "server_id" => nsid,
+            "filtering_enabled" => fe
+          })
+          bcast(nsid, Opcode::SYSTEM_MSG, {
+            "role" => "system",
+            "text" => "#{u[:username]} joined."
+          })
+        end
+      when Opcode::LEAVE_SERVER
+        if sid
+          rsn = d["reason"].to_s
+          msg = rsn.empty? ?
+            "#{u[:username]} left." :
+            "#{u[:username]} #{rsn}"
+          bcast(sid, Opcode::SYSTEM_MSG,
+            { "role" => "system", "text" => msg }, tok)
+          bcast_map(sid, st[:map],
+            Opcode::PLAYER_LEAVE,
+            { "username" => u[:username] }, tok)
+          st[:sid] = nil
+        end
+      when Opcode::SWITCH_SYNC
+        return unless sid
+        sw_id = d["switch_id"].to_i
+        if sw_id > 0
+          bcast(sid, Opcode::SWITCH_SYNC, {
+            "switch_id" => sw_id,
+            "val" => (d["val"] == true)
+          }, tok)
+        end
+      when Opcode::MAP_CHANGE
+        st[:map] = d["map_id"].to_i
+        st[:x] = d["x"].to_i
+        st[:y] = d["y"].to_i
+        st[:dir] = d["dir"].to_i
+      when Opcode::PLAYER_MOVE
+        return unless sid
+        st[:map] = d["map_id"].to_i
+        st[:x] = d["x"].to_i
+        st[:y] = d["y"].to_i
+        st[:dir] = d["dir"].to_i
+        bcast_map(sid, st[:map],
+          Opcode::PLAYER_MOVE, {
+            "username" => u[:username],
+            "role" => u[:role],
+            "x" => st[:x], "y" => st[:y],
+            "dir" => st[:dir],
+            "pattern" => d["pattern"].to_i,
+            "char_name" => d["char_name"].to_s,
+            "char_index" => d["char_index"].to_i
+          }, tok)
+      when Opcode::CHAT_MSG
+        return unless sid
+        txt = d["text"].to_s.strip
+        return if txt.empty?
+        if txt.start_with?('/')
+          on_cmd(st, txt)
+        else
+          bcast(sid, Opcode::CHAT_MSG, {
+            "username" => u[:username],
+            "role" => u[:role],
+            "text" => txt
+          })
+        end
+      end
+    end
+    def on_cmd(st, txt)
+      pts = txt.split(' ')
+      cmd = pts.downcase
+      u = st[:user]
+      rk = RANK[u[:role]] || 0
+      sid = st[:sid]
+
+      case cmd
+      when '/announce'
+        return sys(st, 'Denied.') if rk < 1
+        msg = pts[1..-1].join(' ')
+        bcast(sid, Opcode::SYSTEM_MSG,
+          { "role" => "system", "text" => "[NEWS] #{msg}" })
+      when '/kick'
+        return sys(st, 'Denied.') if rk < 1
+        tgt = pts.to_s
+        return sys(st, 'Usage: /kick <user> [reason]') if tgt.empty?
+        rsn = pts[2..-1].to_a.join(' ')
+        rsn = 'Kicked by staff' if rsn.empty?
+        kick_user(sid, tgt, rsn)
+      when '/ban'
+        return sys(st, 'Denied.') if rk < 1
+        tgt = pts.to_s
+        dur = pts.to_s
+        return sys(st, 'Usage: /ban <u> <2h|7d|perm> [rsn]') if tgt.empty? || dur.empty?
+        rsn = pts[3..-1].to_a.join(' ')
+        info = Auth.ban_user(tgt, dur, rsn)
+        info ? ban_online(sid, info) : sys(st, 'Bad user/dur')
+      when '/setrole'
+        return sys(st, 'System/Dev only.') if rk < 2
+        tgt = pts.to_s
+        nr = pts.to_s.downcase
+        if Auth.set_role(tgt, nr)
+          @sessions.each_value { |s| s[:user][:role] = nr if s[:user][:username].casecmp?(tgt) }
+          sys(st, "#{tgt} -> #{nr}")
+        else
+          sys(st, 'Bad user/role')
+        end
+      when '/fe'
+        return sys(st, 'System/Dev only.') if rk < 2
+        arg = pts.to_s.downcase
+        if arg == 'on' || arg == 'off'
+          v = (arg == 'on')
+          @reg.set_fe(sid, v)
+          bcast(sid, Opcode::FE_STATE, { "filtering_enabled" => v })
+          bcast(sid, Opcode::SYSTEM_MSG, { "role" => "system", "text" => "FE #{arg.upcase}" })
+        end
+      else
+        sys(st, "Unknown: #{cmd}")
+      end
+    end
+
+    def kick_user(sid, tgt, rsn)
+      found = nil
+      @sessions.each { |t, s| (found = [t, s]; break) if s[:user][:username].casecmp?(tgt) }
+      name = tgt
+      if found
+        t, s = found
+        name = s[:user][:username]
+        @kicked[t] = rsn
+        @sessions.delete(t)
+        bcast_map(sid, s[:map], Opcode::PLAYER_LEAVE, { "username" => name })
+      end
+      bcast(sid, Opcode::SYSTEM_MSG, { "role" => "system", "text" => "#{name} was kicked (#{rsn})." })
+    end
+
+    def ban_online(sid, info)
+      name = info[:username]
+      @sessions.each do |t, s|
+        if s[:user][:username].casecmp?(name)
+          @banned[t] = info
+          @sessions.delete(t)
+          bcast_map(sid, s[:map], Opcode::PLAYER_LEAVE, { "username" => name })
+          break
+        end
+      end
+      bcast(sid, Opcode::SYSTEM_MSG, { "role" => "system", "text" => "#{name} was banned (#{info[:duration]}): #{info[:reason]}" })
+    end
+
+    def sys(st, t); q(st, Opcode::SYSTEM_MSG, { "role" => "system", "text" => t }); end
+    def q(st, op, d); st[:out] << { "op" => op, "d" => d }; end
+    def bcast(sid, op, d, ex = nil); @sessions.each { |t, s| q(s, op, d) unless t == ex || s[:sid] != sid }; end
+    def bcast_map(sid, mid, op, d, ex = nil); @sessions.each { |t, s| q(s, op, d) unless t == ex || s[:sid] != sid || s[:map] != mid }; end
+  end
+end
