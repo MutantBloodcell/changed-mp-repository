@@ -108,71 +108,6 @@ before do
 end
 
 
-# ============================================================================
-# ROBLOX-STYLE VERSIONED SERVICE ARCHITECTURE (/v1/*)
-# ============================================================================
-V1_LEGACY_MAP = {
-  "/api/register"      => "/v1/players/register",
-  "/api/login"         => "/v1/players/login",
-  "/api/verify"        => "/v1/players/verify",
-  "/api/profile"       => "/v1/players/profile",
-  "/api/profile/bio"   => "/v1/players/profile/bio",
-  "/api/friends/add"   => "/v1/players/friends/add",
-  "/api/ban_status"    => "/v1/players/ban-status",
-  "/api/lobbies"       => "/v1/teleport/servers",
-  "/api/lobbies/create"=> "/v1/teleport/create",
-  "/api/sync"          => "/v1/teleport/sync",
-  "/api/saves"         => "/v1/datastores/get",
-  "/api/saves/save"    => "/v1/datastores/set",
-  "/api/admin/set_role"=> "/v1/admin/set-role",
-  "/api/admin/delete_lobby" => "/v1/admin/delete-lobby"
-}.freeze
-
-before do
-  if request.path_info.start_with?("/v1/")
-    rev = V1_LEGACY_MAP.key(request.path_info)
-    if rev
-      request.path_info = rev
-    elsif request.path_info.start_with?("/v1/admin/")
-      request.path_info = request.path_info.sub("/v1/admin/", "/api/admin/")
-    end
-  end
-end
-
-class ChangedMPV1Router
-  V1_MAP = {
-    "/v1/players/register"    => "/api/register",
-    "/v1/players/login"       => "/api/login",
-    "/v1/players/verify"      => "/api/verify",
-    "/v1/players/profile"     => "/api/profile",
-    "/v1/players/profile/bio" => "/api/profile/bio",
-    "/v1/players/friends/add" => "/api/friends/add",
-    "/v1/players/ban-status"  => "/api/ban_status",
-    "/v1/teleport/servers"    => "/api/lobbies",
-    "/v1/teleport/create"     => "/api/lobbies/create",
-    "/v1/teleport/sync"       => "/api/sync",
-    "/v1/datastores/get"      => "/api/saves",
-    "/v1/datastores/set"      => "/api/saves/save",
-    "/v1/admin/set-role"      => "/api/admin/set_role",
-    "/v1/admin/delete-lobby"  => "/api/admin/delete_lobby"
-  }.freeze
-
-  def initialize(app); @app = app; end
-
-  def call(env)
-    p = env["PATH_INFO"].to_s
-    if p.start_with?("/v1/")
-      mapped = V1_MAP[p] || (p.start_with?("/v1/admin/") ? p.sub("/v1/admin/", "/api/admin/") : nil)
-      if mapped
-        env["PATH_INFO"] = mapped
-        env["REQUEST_PATH"] = mapped
-      end
-    end
-    @app.call(env)
-  end
-end
-
-use ChangedMPV1Router
 
 # ============================================================================
 # CMPNet CUSTOM BINARY PROTOCOL ENDPOINT (/v1/cmp/frame)
@@ -303,7 +238,7 @@ get "/" do
   "Changed MP Server Online (Firebase: #{firebase_connected?}) | Lobbies: #{$lobbies.size} | Players: #{$lobbies.values.sum { |l| l["players"].size }}"
 end
 
-post "/api/register" do
+post "/v1/players/register" do
   data = parse_json_body
   username = sanitize_username(data["username"])
   password = data["password"].to_s
@@ -330,7 +265,7 @@ post "/api/register" do
   { status: "ok", username: username, token: token, role: role }.to_json
 end
 
-post "/api/login" do
+post "/v1/players/login" do
   data = parse_json_body
   username = sanitize_username(data["username"])
   password = data["password"].to_s
@@ -347,7 +282,7 @@ post "/api/login" do
   end
 end
 
-post "/api/verify" do
+post "/v1/players/verify" do
   data = parse_json_body
   username = sanitize_username(data["username"])
   token    = data["token"].to_s
@@ -363,7 +298,7 @@ post "/api/verify" do
   end
 end
 
-get "/api/lobbies" do
+get "/v1/teleport/servers" do
   content_type :json
   counts = active_lobby_counts
   list = [
@@ -391,7 +326,7 @@ get "/api/lobbies" do
   { "lobbies" => list }.to_json
 end
 
-post "/api/lobbies/create" do
+post "/v1/teleport/create" do
   data = parse_json_body
   lobby_id = sanitize_username(data["id"]).downcase
   lobby_id = "lobby-#{rand(1000..9999)}" if lobby_id.empty?
@@ -400,7 +335,7 @@ post "/api/lobbies/create" do
   { status: "ok", id: lobby_id }.to_json
 end
 
-post "/api/sync" do
+post "/v1/teleport/sync" do
   prune_inactive_players
   data = parse_json_body
   lobby_id = data["lobby"].to_s
@@ -453,7 +388,7 @@ post "/api/sync" do
   end.to_json
 end
 
-post "/api/friends/add" do
+post "/v1/players/friends/add" do
   data   = parse_json_body
   user   = sanitize_username(data["user"])
   friend = sanitize_username(data["friend"])
@@ -562,7 +497,7 @@ end
 $dev_exec_seq = 0
 $dev_exec_map = {}
 
-post "/api/admin/exec" do
+post "/v1/admin/exec" do
   data  = JSON.parse(request.body.read) rescue {}
   dev_u = data["dev"].to_s.upcase
   lobby = data["lobby"].to_s
@@ -576,7 +511,7 @@ post "/api/admin/exec" do
   { status: "ok", id: $dev_exec_seq }.to_json
 end
 
-post "/api/admin/set_role" do
+post "/v1/admin/set-role" do
   data = JSON.parse(request.body.read) rescue {}
   dev_user = data["dev"].to_s.upcase
   target   = data["target"].to_s.upcase
@@ -593,7 +528,7 @@ post "/api/admin/set_role" do
   { status: "ok", target: target, role: new_role }.to_json
 end
 
-post "/api/admin/kick" do
+post "/v1/admin/kick" do
   data = parse_json_body
   halt 403, { error: "Unauthorized" }.to_json unless admin?(data["admin"])
   target = sanitize_username(data["target"])
@@ -602,14 +537,14 @@ post "/api/admin/kick" do
   { status: "ok" }.to_json
 end
 
-post "/api/admin/announce" do
+post "/v1/admin/announce" do
   data = parse_json_body
   halt 403, { error: "Unauthorized" }.to_json unless admin?(data["admin"])
   $announcement = filter_text(data["message"].to_s)
   { status: "ok" }.to_json
 end
 
-post "/api/admin/delete_lobby" do
+post "/v1/admin/delete-lobby" do
   data = parse_json_body
   halt 403, { error: "Unauthorized" }.to_json unless admin?(data["admin"])
   lid = data["lobby"].to_s
@@ -617,7 +552,7 @@ post "/api/admin/delete_lobby" do
   { status: "ok" }.to_json
 end
 
-get "/api/ban_status" do
+get "/v1/players/ban-status" do
   content_type :json
   u = params["username"].to_s.strip.upcase
   ban = active_ban_for(u)
@@ -628,7 +563,7 @@ get "/api/ban_status" do
   end
 end
 
-post "/api/admin/ban" do
+post "/v1/admin/ban" do
   content_type :json
   data = JSON.parse(request.body.read) rescue {}
   actor = data["username"].to_s.strip.upcase
@@ -680,7 +615,7 @@ post "/api/admin/ban" do
   { "ok" => true, "target" => target, "permanent" => perm, "until" => until_ts }.to_json
 end
 
-post "/api/admin/unban" do
+post "/v1/admin/unban" do
   content_type :json
   data = JSON.parse(request.body.read) rescue {}
   actor = data["username"].to_s.strip.upcase
@@ -717,7 +652,7 @@ get %r{A/(?:api|v1/players)/profile(?:/([^/]+))?z} do |path_u|
   halt 404, { error: "Not found: #{u_param}" }.to_json
 end
 
-get "/api/profile" do
+get "/v1/players/profile" do
   u_param = params["username"].to_s.strip
   if u_param.casecmp?("System")
     users = fb_get("users") || {}
@@ -769,7 +704,7 @@ get "/api/profile" do
   }.to_json
 end
 
-post "/api/profile/bio" do
+post "/v1/players/profile/bio" do
   content_type :json
   data = JSON.parse(request.body.read) rescue {}
   u = find_user_key(data["username"]).to_s
@@ -798,7 +733,7 @@ post "/api/commands/sync" do
 end
 
 # v1.2.1 - online saves (1795805131)
-get "/api/saves" do
+get "/v1/datastores/get" do
   content_type :json
   uname = find_user_key(params["username"]).to_s
   tok   = params["token"].to_s
@@ -808,7 +743,7 @@ get "/api/saves" do
   { "ok" => true, "saves" => saves }.to_json
 end
 
-post "/api/saves/save" do
+post "/v1/datastores/set" do
   content_type :json
   data  = parse_json_body
   uname = find_user_key(data["username"]).to_s
