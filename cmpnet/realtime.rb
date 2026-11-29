@@ -885,7 +885,7 @@ module CMPNet
       }
     end
     def cleanup_stale
-      cut = Time.now.to_i - 8
+      cut = Time.now.to_i - 6
       @sessions.delete_if { |_, s| s[:seen] < cut }
     end
 
@@ -893,7 +893,8 @@ module CMPNet
       cleanup_stale
       @reg.list.map do |srv|
         sid = srv[:id]
-        hc = @sessions.count { |_, s| s[:sid] == sid }
+        now = Time.now.to_i
+        hc = @sessions.count { |_, s| s[:sid] == sid && (now - s[:seen]) <= 6 }
         srv.merge(online: srv[:online] + hc)
       end
     end
