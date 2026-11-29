@@ -434,7 +434,8 @@ end
       def push_in(tok, pkts)
         u = Auth.verify_token(tok)
         return nil unless u
-        st = (@sessions[tok] ||= {
+        ukey = u[:username].to_s.downcase
+      st = (@sessions[ukey] ||= {
           :user => u,
           :sid => nil,
           :map => 2,
@@ -884,11 +885,12 @@ module CMPNet
       }
     end
     def cleanup_stale
-      cut = Time.now.to_i - 25
+      cut = Time.now.to_i - 8
       @sessions.delete_if { |_, s| s[:seen] < cut }
     end
 
     def list_with_http
+      cleanup_stale
       @reg.list.map do |srv|
         sid = srv[:id]
         hc = @sessions.count { |_, s| s[:sid] == sid }
