@@ -77,7 +77,32 @@ class CMPServerApp < Sinatra::Base
     }.to_json
   end
 
-  post '/api/net/poll' do
+post '/api/servers/create' do
+  b = request.body.read
+  d = JSON.parse(b) \
+    rescue {}
+  u = CMPNet::Auth.
+      verify_token(
+        d['token'].to_s
+      )
+  unless u
+    status 401
+    return {
+      ok: false,
+      error: 'Unauthorized'
+    }.to_json
+  end
+  res = REG.create_server(
+    u[:username],
+    d['name'],
+    d['filtering_enabled']
+  )
+  status(res[:ok] ? 200 : 400)
+  res.to_json
+end
+
+post '/api/net/poll' do
+
     b = request.body.read
     data = JSON.parse(b) \
       rescue {}
