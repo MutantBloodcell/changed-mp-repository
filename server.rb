@@ -119,7 +119,7 @@ post "/v1/players/login" do
   { ok: true, status: "ok", username: rec["username"], token: rec["token"], role: role }.to_json
 end
 
-get %r{\A/v1/players/profile(?:/([^/]+))?\z} do |pu|
+get %r{^/v1/players/profile(?:/([^/]+))?$} do |pu|
   u = (pu || params["username"] || params["user"]).to_s.strip
   rec = find_user(u)
   halt 404, { error: "Not found: #{u}" }.to_json unless rec
