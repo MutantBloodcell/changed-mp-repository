@@ -415,3 +415,122 @@ module CMPNet
     end
   end
 end
+
+module CMPNet
+  class HttpRelay
+    def initialize(reg)
+      @reg = reg
+      @sessions = {}
+    end
+
+    def push_in(tok, pkts)
+      u = Auth.verify_token(tok)
+      return nil unless u
+      st = (@sessions[tok] ||= {
+        :user => u,
+        :sid => nil,
+        :map => 0,
+        :x => 0, :y => 0,
+        :dir => 2,
+        :out => [],
+        :seen => Time.now.to_i
+      })
+      st[:seen] = Time.now.to_i
+      pkts.each do |pkt|
+        op = pkt["op"].to_i
+        pay = pkt["d"] || {}
+        handle_pkt(tok, st, op, pay)
+      end
+      msgs = st[:out].dup
+      st[:out].clear
+      {
+        "ok" => true,
+        "username" => u[:username],
+        "role" => u[:role],
+        "servers" => @reg.list,
+        "packets" => msgs
+      }
+    end
+
+    def handle_pkt(tok, st, op, d)
+      sid = st[:sid]
+      u = st[:user]
+      case op
+      when Opcode::SERVER_LIST
+        q(st, Opcode::SERVER_LIST,
+          { "servers" => @reg.list })
+      when Opcode::JOIN_SERVER
+        nsid = d["server_id"].to_s
+        if @reg.valid_server?(nsid)
+          st[:sid] = nsid
+          fe = @reg.fe_enabled?(nsid)
+          q(st, Opcode::JOIN_SERVER,
+            {
+              "ok" => true,
+              "server_id" => nsid,
+              "filtering_enabled" => fe
+            })
+          bcast(nsid,
+            Opcode::SYSTEM_MSG,
+            {
+              "role" => "system",
+              "text" =>
+                "#{u[:username]}" \
+                " joined."
+            })
+        end
+      when Opcode::MAP_CHANGE
+        st[:map] = d["map_id"].to_i
+        st[:x] = d["x"].to_i
+        st[:y] = d["y"].to_i
+        st[:dir] = d["dir"].to_i
+      when Opcode::PLAYER_MOVE
+        return unless sid
+        st[:map] = d["map_id"].to_i
+        st[:x] = d["x"].to_i
+        st[:y] = d["y"].to_i
+        st[:dir] = d["dir"].to_i
+        bcast(sid,
+          Opcode::PLAYER_MOVE,
+          {
+            "username" => u[:username],
+            "role" => u[:role],
+            "x" => st[:x],
+            "y" => st[:y],
+            "dir" => st[:dir],
+            "pattern" =>
+              d["pattern"].to_i,
+            "char_name" =>
+              d["char_name"].to_s,
+            "char_index" =>
+              d["char_index"].to_i
+          }, tok)
+      when Opcode::CHAT_MSG
+        return unless sid
+        txt = d["text"].to_s.strip
+        return if txt.empty?
+        bcast(sid,
+          Opcode::CHAT_MSG,
+          {
+            "username" => u[:username],
+            "role" => u[:role],
+            "text" => txt
+          })
+      end
+    end
+
+    def q(st, op, d)
+      st[:out] << {
+        "op" => op, "d" => d
+      }
+    end
+
+    def bcast(sid, op, d, ex = nil)
+      @sessions.each do |t, s|
+        next if t == ex ||
+                s[:sid] != sid
+        q(s, op, d)
+      end
+    end
+  end
+end

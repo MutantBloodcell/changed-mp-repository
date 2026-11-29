@@ -12,12 +12,15 @@ require_relative \
 
 class CMPServerApp < Sinatra::Base
   set :protection, false
+
   REG =
     CMPNet::ServerRegistry.new
   RT =
     CMPNet::RealtimeHandler.new(
       REG
     )
+  HRELAY =
+    CMPNet::HttpRelay.new(REG)
 
   before do
     if Faye::WebSocket
@@ -72,6 +75,24 @@ class CMPServerApp < Sinatra::Base
       ok: true,
       servers: REG.list
     }.to_json
+  end
+
+  post '/api/net/poll' do
+    b = request.body.read
+    data = JSON.parse(b) \
+      rescue {}
+    res = HRELAY.push_in(
+      data['token'].to_s,
+      data['packets'] || []
+    )
+    unless res
+      status 401
+      return {
+        ok: false,
+        error: 'Bad token'
+      }.to_json
+    end
+    res.to_json
   end
 end
 
