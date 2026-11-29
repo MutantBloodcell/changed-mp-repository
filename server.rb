@@ -119,12 +119,14 @@ post "/v1/players/login" do
   { ok: true, status: "ok", username: rec["username"], token: rec["token"], role: role }.to_json
 end
 
-get %r{^/v1/players/profile(?:/([^/]+))?$} do |pu|
-  u = (pu || params["username"] || params["user"]).to_s.strip
-  rec = find_user(u)
-  halt 404, { error: "Not found: #{u}" }.to_json unless rec
-  role = rec["username"].to_s.casecmp?("System") ? "system" : (rec["role"] || "player")
-  { ok: true, username: rec["username"], role: role, bio: rec["bio"].to_s, friends: rec["friends"] || [], online: true }.to_json
+["/v1/players/profile", "/v1/players/profile/:username"].each do |route_path|
+  get route_path do
+    u = (params["username"] || params["user"]).to_s.strip
+    rec = find_user(u)
+    halt 404, { error: "Not found: #{u}" }.to_json unless rec
+    role = rec["username"].to_s.casecmp?("System") ? "system" : (rec["role"] || "player")
+    { ok: true, username: rec["username"], role: role, bio: rec["bio"].to_s, friends: rec["friends"] || [], online: true }.to_json
+  end
 end
 
 post "/v1/players/profile/bio" do
