@@ -228,3 +228,20 @@ post "/v1/admin/set-role" do
   fb_patch("users/#{target['username']}", { "role" => r })
   { ok: true, username: target["username"], role: r }.to_json
 end
+
+post "/v1/datastores/set" do
+  d = parse_body
+  rec = verify_actor(d["username"], d["token"])
+  halt 401, { error: "Unauthorized" }.to_json unless rec
+  slot = (d["slot"] || "1").to_s.gsub(/[^0-9a-zA-Z_-]/, "")
+  fb_put("saves/#{rec['username']}/slot_#{slot}", { data: d["data"].to_s, updated_at: Time.now.to_i })
+  { ok: true }.to_json
+end
+
+get "/v1/datastores/get" do
+  rec = verify_actor(params["username"], params["token"])
+  halt 401, { error: "Unauthorized" }.to_json unless rec
+  slot = (params["slot"] || "1").to_s.gsub(/[^0-9a-zA-Z_-]/, "")
+  saved = fb_get("saves/#{rec['username']}/slot_#{slot}")
+  { ok: true, data: (saved.is_a?(Hash) ? saved["data"].to_s : "") }.to_json
+end
