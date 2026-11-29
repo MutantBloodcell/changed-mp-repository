@@ -43,9 +43,15 @@ module CMPNet
       dv = norm(
         ENV['DEV_USERNAME'].to_s
       )
-      role = (!dv.empty? &&
-              c == dv) ?
-        'dev' : 'player'
+      role =
+        if c == 'system'
+          'system'
+        elsif !dv.empty? &&
+              c == dv
+          'dev'
+        else
+          'player'
+        end
 
       rec = {
         username: user.strip,

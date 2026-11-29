@@ -5,20 +5,25 @@ module CMPNet
         id: 'main_1',
         name: 'Changed MP #1',
         max_players: 50,
-        motd: 'Official Lobby'
+        motd: 'Official Lobby',
+        filtering_enabled: true
       },
-      'rp_1' => {
-        id: 'rp_1',
-        name: 'Changed MP #2',
+      'mod_1' => {
+        id: 'mod_1',
+        name: 'Changed MP #2 [Mods]',
         max_players: 30,
-        motd: 'Chill & Roleplay'
+        motd: 'FE OFF - Mod Sandbox',
+        filtering_enabled: false
       }
     }.freeze
 
     def initialize
       @rooms = {}
-      SERVERS.each_key do |id|
+      @fe = {}
+      SERVERS.each do |id, meta|
         @rooms[id] = {}
+        @fe[id] =
+          meta[:filtering_enabled]
       end
     end
 
@@ -26,8 +31,23 @@ module CMPNet
       SERVERS.map do |id, meta|
         cnt = (@rooms[id] || {})
               .size
-        meta.merge(online: cnt)
+        meta.merge(
+          online: cnt,
+          filtering_enabled:
+            @fe[id]
+        )
       end
+    end
+
+    def fe_enabled?(sid)
+      @fe[sid] == true
+    end
+
+    def set_fe(sid, val)
+      return false unless
+        valid_server?(sid)
+      @fe[sid] = (val == true)
+      true
     end
 
     def room(sid)

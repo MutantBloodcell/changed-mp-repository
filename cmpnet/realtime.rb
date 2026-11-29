@@ -107,11 +107,13 @@ module CMPNet
         leave_server(ws)
         st[:server_id] = sid
         @reg.room(sid)[ws] = st
+        fe = @reg.fe_enabled?(sid)
         send_pkt(
           ws, Opcode::JOIN_SERVER,
           {
             ok: true,
-            server_id: sid
+            server_id: sid,
+            filtering_enabled: fe
           }
         )
         n = st[:username]
@@ -142,6 +144,10 @@ module CMPNet
 
       when Opcode::PLAYER_MOVE
         return unless in_srv?(st)
+        sid = st[:server_id]
+        fe = @reg.fe_enabled?(sid)
+        rk = RANK[st[:role]] || 0
+
         st[:map_id] =
           pay[:map_id].to_i \
           if pay[:map_id]
@@ -155,8 +161,13 @@ module CMPNet
         st[:cidx] =
           pay[:char_index].to_i
 
+        # If FE is ON, strip mod_data
+        # unless user is admin/dev/sys
+        mdata = (!fe || rk >= 1) ?
+          pay[:mod_data] : nil
+
         bcast_map(
-          st[:server_id],
+          sid,
           st[:map_id],
           Opcode::PLAYER_MOVE,
           {
@@ -167,7 +178,33 @@ module CMPNet
             dir: st[:dir],
             pattern: st[:pat],
             char_name: st[:cname],
-            char_index: st[:cidx]
+            char_index: st[:cidx],
+            mod_data: mdata
+          },
+          ws
+        )
+
+      when Opcode::MOD_EVENT
+        return unless in_srv?(st)
+        sid = st[:server_id]
+        fe = @reg.fe_enabled?(sid)
+        rk = RANK[st[:role]] || 0
+        # When FE is ON, custom .rb
+        # mod events stay client-side
+        # (blocked from broadcasting)
+        if fe && rk < 1
+          return
+        end
+        bcast_map(
+          sid,
+          st[:map_id],
+          Opcode::MOD_EVENT,
+          {
+            username: st[:username],
+            role: st[:role],
+            mod: pay[:mod].to_s,
+            event: pay[:event].to_s,
+            data: pay[:data]
           },
           ws
         )
@@ -197,11 +234,42 @@ module CMPNet
 
     def on_cmd(ws, st, txt)
       pts = txt.split(' ')
-      cmd = pts[0].downcase
+      cmd = pts.downcase
       rk = RANK[st[:role]] || 0
       sid = st[:server_id]
 
       case cmd
+      when '/fe'
+        if rk < 2
+          return sys_msg(
+            ws, 'Dev/Sys required.'
+          )
+        end
+        arg = pts.to_s.downcase
+        if arg != 'on' &&
+           arg != 'off'
+          cur = @reg.fe_enabled?(sid)
+          return sys_msg(
+            ws,
+            "FE is #{cur ? 'ON' : 'OFF'}"
+          )
+        end
+        val = (arg == 'on')
+        @reg.set_fe(sid, val)
+        bcast_srv(
+          sid, Opcode::FE_STATE,
+          {
+            filtering_enabled: val
+          }
+        )
+        bcast_srv(
+          sid, Opcode::SYSTEM_MSG,
+          {
+            role: 'system',
+            text: "FE set #{arg.upcase}"
+          }
+        )
+
       when '/announce'
         if rk < 1
           return sys_msg(
@@ -223,7 +291,7 @@ module CMPNet
             ws, 'Denied.'
           )
         end
-        tgt = pts[1].to_s
+        tgt = pts.to_s
         tws = find_ws(sid, tgt)
         if tws
           send_pkt(
@@ -247,7 +315,7 @@ module CMPNet
             ws, 'Denied.'
           )
         end
-        tgt = pts[1].to_s
+        tgt = pts.to_s
         if Auth.ban_user(tgt, true)
           tws = find_ws(sid, tgt)
           tws&.close
@@ -267,8 +335,8 @@ module CMPNet
             ws, 'Dev required.'
           )
         end
-        tgt = pts[1].to_s
-        nr = pts[2].to_s.downcase
+        tgt = pts.to_s
+        nr = pts.to_s.downcase
         if Auth.set_role(tgt, nr)
           tws = find_ws(sid, tgt)
           @clients[tws][:role] =
