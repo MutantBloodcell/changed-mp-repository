@@ -73,3 +73,13 @@ class CMPServerApp < Sinatra::Base
     }.to_json
   end
 end
+
+if __FILE__ == $0
+  p = (ENV['PORT'] || 4567)
+      .to_i
+  CMPServerApp.run!(
+    host: '0.0.0.0',
+    port: p,
+    server: 'puma'
+  )
+end
