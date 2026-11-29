@@ -1,5 +1,7 @@
 require 'bcrypt'
-require 'securerandom'
+require 'openssl'
+require 'base64'
+require 'json'
 require_relative 'firebase'
 
 module CMPNet
@@ -7,6 +9,21 @@ module CMPNet
     ROLES = %w[
       player admin dev system
     ].freeze
+
+    def self.secret
+      s = ENV['SESSION_SECRET']
+          .to_s.strip
+      s = ENV['FIREBASE_SECRET']
+          .to_s.strip if s.empty?
+      s.empty? ?
+        'cmp_stateless_key' : s
+    end
+
+    def self.sign(raw)
+      OpenSSL::HMAC.hexdigest(
+        'SHA256', secret, raw
+      )
+    end
 
     def self.norm(name)
       name.to_s.strip.downcase
@@ -66,7 +83,7 @@ module CMPNet
       Firebase.put(
         "users/#{c}", rec
       )
-      make_session(c, rec)
+      make_token(c, rec)
     end
 
     def self.login(user, pass)
@@ -97,40 +114,47 @@ module CMPNet
         }
       end
 
-      make_session(c, u)
+      make_token(c, u)
     end
 
-    def self.make_session(c, u)
-      tok = SecureRandom.hex(24)
-      ses = {
-        username: u['username'],
+    def self.make_token(c, u)
+      r = u['role'] || 'player'
+      un = u['username']
+      pay = {
+        username: un,
         key: c,
-        role: u['role'] ||
-              'player',
-        expires_at:
-          Time.now.to_i +
-          86_400 * 7
-      }
-      Firebase.put(
-        "sessions/#{tok}", ses
-      )
+        role: r,
+        exp: Time.now.to_i +
+             86_400 * 30
+      }.to_json
+      b64 = Base64
+            .urlsafe_encode64(
+              pay
+            )
+      sig = sign(b64)
       {
         ok: true,
-        token: tok,
-        username: ses[:username],
-        role: ses[:role]
+        token: "#{b64}.#{sig}",
+        username: un,
+        role: r
       }
     end
 
     def self.verify_token(tok)
+      pts = tok.to_s.split('.')
+      return nil unless
+        pts.size == 2
+      b64, sig = pts
+      return nil unless
+        sign(b64) == sig
+
+      raw = Base64
+            .urlsafe_decode64(
+              b64
+            )
+      ses = JSON.parse(raw)
       return nil if
-        tok.to_s.empty?
-      ses = Firebase.get(
-        "sessions/#{tok}"
-      )
-      return nil unless ses
-      return nil if
-        ses['expires_at'].to_i <
+        ses['exp'].to_i <
         Time.now.to_i
 
       u = Firebase.get(
@@ -145,6 +169,8 @@ module CMPNet
         role: u['role'] ||
               'player'
       }
+    rescue Exception
+      nil
     end
 
     def self.set_role(tgt, r)
