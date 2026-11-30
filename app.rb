@@ -134,9 +134,109 @@ post '/api/net/poll' do
     end
     res.to_json
   end
+
+  ROLE_RANK = { "player" => 0, "admin" => 1, "dev" => 2, "system" => 3 }.freeze
+
+  helpers do
+    def auth_user(d)
+      tok = (d["token"] || request.env["HTTP_AUTHORIZATION"].to_s.sub(/^Bearer\s+/i, "")).to_s
+      CMPNet::Auth.verify_token(tok)
+    end
+
+    def require_staff(d)
+      u = auth_user(d)
+      halt 401, { ok: false, error: "Unauthorized" }.to_json unless u
+      rank = ROLE_RANK[u[:role].to_s] || 0
+      halt 403, { ok: false, error: "Staff only" }.to_json if rank < 1
+      [u, rank]
+    end
+
+    def dm_key(a, b)
+      [CMPNet::Auth.norm(a), CMPNet::Auth.norm(b)].sort.join("__")
+    end
+  end
+
+  post '/api/admin/role' do
+    d = JSON.parse(request.body.read) rescue {}
+    actor, my_rank = require_staff(d)
+    tgt = d['username'].to_s.strip
+    new_role = d['role'].to_s.strip.downcase
+    return { ok: false, error: "Invalid role" }.to_json unless %w[player admin dev].include?(new_role)
+    return { ok: false, error: "Insufficient rank" }.to_json if (ROLE_RANK[new_role] || 0) >= my_rank && actor[:role] != "system"
+    cur = CMPNet::Firebase.get("users/#{CMPNet::Auth.norm(tgt)}")
+    return { ok: false, error: "User not found" }.to_json unless cur.is_a?(Hash)
+    tgt_rank = ROLE_RANK[cur["role"].to_s] || 0
+    return { ok: false, error: "Cannot modify higher/equal staff" }.to_json if tgt_rank >= my_rank && actor[:role] != "system"
+    ok = CMPNet::Auth.set_role(tgt, new_role)
+    { ok: ok, error: ok ? nil : "Failed" }.to_json
+  end
+
+  post '/api/admin/ban' do
+    d = JSON.parse(request.body.read) rescue {}
+    actor, my_rank = require_staff(d)
+    tgt = d['username'].to_s.strip
+    dur = d['duration'].to_s.strip
+    dur = "perm" if dur.empty?
+    rsn = d['reason'].to_s.strip
+    cur = CMPNet::Firebase.get("users/#{CMPNet::Auth.norm(tgt)}")
+    return { ok: false, error: "User not found" }.to_json unless cur.is_a?(Hash)
+    tgt_rank = ROLE_RANK[cur["role"].to_s] || 0
+    return { ok: false, error: "Cannot ban higher/equal staff" }.to_json if tgt_rank >= my_rank
+    res = CMPNet::Auth.ban_user(tgt, dur, rsn)
+    { ok: !res.nil?, ban: res, error: res ? nil : "Invalid duration (use 1h, 24h, 7d, perm)" }.to_json
+  end
+
+  post '/api/admin/unban' do
+    d = JSON.parse(request.body.read) rescue {}
+    require_staff(d)
+    tgt = d['username'].to_s.strip
+    c = CMPNet::Auth.norm(tgt)
+    cur = CMPNet::Firebase.get("users/#{c}")
+    return { ok: false, error: "User not found" }.to_json unless cur.is_a?(Hash)
+    CMPNet::Firebase.patch("users/#{c}", { banned: false, ban_reason: "", ban_until: 0, ban_dur: "" })
+    { ok: true }.to_json
+  end
+
+  post '/api/admin/fe' do
+    d = JSON.parse(request.body.read) rescue {}
+    require_staff(d)
+    sid = d['server_id'].to_s.strip
+    val = d['filtering_enabled'] == true
+    ok = REG.set_fe(sid, val)
+    { ok: !!ok, error: ok ? nil : "Server not found" }.to_json
+  end
+
+  post '/api/dm/thread' do
+    d = JSON.parse(request.body.read) rescue {}
+    u = auth_user(d)
+    halt 401, { ok: false, error: "Login required" }.to_json unless u
+    peer = d['to'].to_s.strip
+    return { ok: false, error: "Target required" }.to_json if peer.empty?
+    raw = CMPNet::Firebase.get("dms/#{dm_key(u[:username], peer)}")
+    msgs = raw.is_a?(Hash) ? raw.values.select { |m| m.is_a?(Hash) }.sort_by { |m| m["at"].to_i } : []
+    { ok: true, messages: msgs.last(50) }.to_json
+  end
+
+  post '/api/dm/send' do
+    d = JSON.parse(request.body.read) rescue {}
+    u = auth_user(d)
+    halt 401, { ok: false, error: "Login required" }.to_json unless u
+    peer = d['to'].to_s.strip
+    txt = d['text'].to_s.strip[0, 300]
+    return { ok: false, error: "Recipient and message required" }.to_json if peer.empty? || txt.empty?
+    cur = CMPNet::Firebase.get("users/#{CMPNet::Auth.norm(peer)}")
+    return { ok: false, error: "User not found" }.to_json unless cur.is_a?(Hash)
+    k = dm_key(u[:username], peer)
+    id = "#{Time.now.to_i}_#{rand(1000..9999)}"
+    msg = { from: u[:username], role: u[:role], to: cur["username"] || peer, text: txt, at: Time.now.to_i }
+    CMPNet::Firebase.patch("dms/#{k}/#{id}", msg)
+    { ok: true, message: msg }.to_json
+  end
+
 end
 
 if __FILE__ == $0
+
   p = (ENV['PORT'] || 4567)
       .to_i
   CMPServerApp.run!(
