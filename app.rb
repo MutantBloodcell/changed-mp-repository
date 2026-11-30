@@ -88,13 +88,22 @@ get '/' do
   list.sort_by! { |u| [order[u[:role]] || 9, u[:username].to_s.downcase] }
   { ok: true, accounts: list }.to_json
 end
-
 get '/api/servers' do
-    {
-      ok: true,
-      servers: REG.list
-    }.to_json
+  now = Time.now.to_i
+  sess = (HRELAY.instance_variable_get(:@sessions) || {}) rescue {}
+  by_sid = Hash.new { |h, k| h[k] = [] }
+  sess.each_value do |st|
+    next unless st.is_a?(Hash) && st[:sid] && (now - st[:seen].to_i) <= 20
+    u = st[:user] || {}
+    by_sid[st[:sid].to_s] << { username: u[:username].to_s, role: (u[:role] || "player").to_s }
   end
+  srvs = REG.list.map do |sv|
+    plist = by_sid[sv[:id].to_s]
+    cnt = [sv[:online].to_i, plist.size].max
+    sv.merge(online: cnt, players: plist)
+  end
+  { ok: true, servers: srvs }.to_json
+end
 
 post '/api/servers/create' do
   b = request.body.read
