@@ -35,7 +35,11 @@ class CMPServerApp < Sinatra::Base
     content_type :json
   end
 
-  get '/' do
+  options '*' do
+  200
+end
+
+get '/' do
     h = 'changed-mp-repository'
     d = 'onrender.com'
     {
