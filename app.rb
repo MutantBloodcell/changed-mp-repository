@@ -23,6 +23,7 @@ class CMPServerApp < Sinatra::Base
     CMPNet::HttpRelay.new(REG)
 
   before do
+  headers "Access-Control-Allow-Origin" => "*", "Access-Control-Allow-Methods" => "GET, POST, OPTIONS", "Access-Control-Allow-Headers" => "Content-Type"
     if Faye::WebSocket
        .websocket?(env)
       ws = Faye::WebSocket.new(
@@ -70,7 +71,21 @@ class CMPServerApp < Sinatra::Base
     res.to_json
   end
 
-  get '/api/servers' do
+  get '/api/accounts' do
+  raw = CMPNet::Firebase.get("users")
+  list = []
+  if raw.is_a?(Hash)
+    raw.each do |k, v|
+      next unless v.is_a?(Hash)
+      list << { username: v["username"] || k, role: v["role"] || "player", banned: v["banned"] == true }
+    end
+  end
+  order = { "system" => 0, "dev" => 1, "admin" => 2, "player" => 3 }
+  list.sort_by! { |u| [order[u[:role]] || 9, u[:username].to_s.downcase] }
+  { ok: true, accounts: list }.to_json
+end
+
+get '/api/servers' do
     {
       ok: true,
       servers: REG.list
